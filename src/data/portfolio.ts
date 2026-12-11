@@ -206,18 +206,25 @@ export const PROJECTS: Project[] = [
 
 export const EXPERIENCE: Experience[] = [
   {
-    range: '2024 — Now',
-    role: 'Co-Founder & Product Manager',
+    range: '2026 — Now',
+    role: 'Product Manager',
+    org: 'Saleshandy',
+    place: 'Ahmedabad, IN',
+    desc: 'Product strategy and end-to-end UI/UX for a B2B sales-engagement SaaS — evolving a flat client label into dedicated client workspaces for agencies, plus trial capture and prospect import.',
+  },
+  {
+    range: '2024 — 2026',
+    role: 'Co-Founder',
     org: 'BlackHook Services',
     place: 'Dhule, IN',
-    desc: 'Sole PM across three ventures — SoloBooks, a commodity SaaS (sold before MVP) and a home-care business at ₹3L+ MRR. Product, ops and hiring, end to end.',
+    desc: 'Pre-sold a commodity-trade SaaS with a paying pilot that covered the full build, then shipped the MVP. Launched a home-care business to ₹3L+ MRR at 30% margin in Q1.',
   },
   {
     range: '2022 — 2024',
     role: 'Product Manager',
     org: 'Jio Platforms Limited',
     place: 'Mumbai, IN',
-    desc: "Scaled Reliance's ROne loyalty platform — onboarded 28Cr+ customers with zero downtime, brought on 22 enterprise partners (JFS, Tira) and shipped 6+ core features. Star Performer Award.",
+    desc: "Led the migration of Reliance's ROne loyalty program (28Cr+ customers) with zero downtime, built the loyalty gateway behind 22 enterprise partners (60% faster onboarding) and onboarded JFS and Tira. Star Performer Award.",
   },
   {
     range: '2020 — 2022',
@@ -236,10 +243,10 @@ export const EXPERIENCE: Experience[] = [
 ];
 
 export const SKILLS: SkillGroup[] = [
-  { label: 'Product & Strategy', items: ['Product Strategy', 'Roadmapping', 'A/B Testing', 'RICE', 'JTBD', 'OKRs', 'Market Analysis'] },
-  { label: 'AI & Building', items: ['RAG', 'Claude & Claude Code', 'Gemini / Antigravity', 'Prompt Engineering', 'AI-assisted Dev'] },
+  { label: 'Product & Strategy', items: ['Product Strategy', 'Roadmapping', 'UI/UX & Prototyping', 'A/B Testing', 'RICE', 'JTBD', 'OKRs'] },
+  { label: 'AI & Building', items: ['RAG', 'Stitch', 'Claude & Claude Code', 'Gemini / Antigravity', 'Prompt Engineering', 'AI-assisted Dev'] },
   { label: 'Analytics & Tools', items: ['SQL', 'Mixpanel', 'Figma', 'JIRA', 'Confluence', 'Notion', 'Postman', 'Azure DevOps'] },
-  { label: 'Technical & Domains', items: ['REST APIs', 'Webhooks', 'Loyalty', 'B2B SaaS', 'Marketplaces'] },
+  { label: 'Technical & Domains', items: ['REST APIs', 'API Integration', 'Webhooks', 'Sales Engagement', 'Loyalty', 'B2B SaaS', 'Marketplaces'] },
 ];
 
 export interface CaseStudy {
@@ -302,7 +309,7 @@ export const CASE_STUDIES: CaseStudy[] = [
     approach:
       'Built both sides: the ops platform (scheduling, payouts, billing) and the business itself.',
     outcome:
-      'Profitable in Q1 — 300+ visits at 30% margin, on a platform I still run.',
+      'Profitable in Q1 — 300+ visits at 30% margin, run on a platform I built.',
     metrics: [
       { value: '300+', label: 'Visits in the first quarter' },
       { value: '30%', label: 'Margin from day one' },
