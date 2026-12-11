@@ -231,10 +231,10 @@ export function PortfolioFilm() {
                   I help turn fuzzy ideas into <em>shipped</em> product.
                 </h1>
                 <p className="pf-hero-sub pf-reveal">
-                  Product manager, 0→1 to 280M-user scale. At Jio I helped onboard
-                  280M+ customers with zero downtime. On my own since: sold a B2B
-                  product before building it, and took a services business to profit
-                  in one quarter.
+                  Product manager, 0→1 to 280M-user scale — now at Saleshandy, a
+                  B2B sales-engagement SaaS. At Jio I helped onboard 280M+ customers
+                  with zero downtime. As a founder, I sold a B2B product before
+                  building it and took a services business to profit in one quarter.
                 </p>
                 <div className="pf-hero-ctas pf-reveal">
                   <a href={`mailto:${EMAIL}`} className="pf-btn pf-btn-primary pf-magnetic" data-cursor="Let's talk">
@@ -441,7 +441,7 @@ export function PortfolioFilm() {
                   <div className="pf-contact-row"><span>Email</span><a href={`mailto:${EMAIL}`}>{EMAIL}</a></div>
                   <div className="pf-contact-row"><span>LinkedIn</span><a href={LINKEDIN} target="_blank" rel="noopener noreferrer">hitesh-agrawal</a></div>
                   <div className="pf-contact-row"><span>Résumé</span><a href={RESUME} target="_blank" rel="noopener noreferrer">Hitesh-Agrawal-Resume.pdf</a></div>
-                  <div className="pf-contact-row"><span>Based in</span><span className="pf-contact-loc">Dhule · Mumbai, IN</span></div>
+                  <div className="pf-contact-row"><span>Based in</span><span className="pf-contact-loc">Ahmedabad, IN</span></div>
                 </div>
               </div>
             </div>
