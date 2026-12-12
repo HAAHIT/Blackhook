@@ -501,16 +501,17 @@ body.pf-loading { overflow: hidden; }
 }
 .pf-proj-cards { position: relative; flex: 1; min-height: 320px; max-width: 460px; }
 .pf-proj-card {
+  /* Inactive cards are only faded out (the JS also takes their links out of
+     the Tab order), so screen readers can still read every project. */
   position: absolute; inset: 0; opacity: 0; transform: translateY(22px); filter: blur(6px); pointer-events: none;
-  /* visibility keeps inactive cards' links out of the tab order and the
-     accessibility tree; it flips only after the fade-out finishes. */
-  visibility: hidden;
-  transition: opacity 0.5s ease, transform 0.5s ease, filter 0.5s ease, visibility 0s linear 0.5s;
+  transition: opacity 0.5s ease, transform 0.5s ease, filter 0.5s ease;
 }
-.pf-proj-card[data-active='true'] { opacity: 1; transform: translateY(0); filter: blur(0); pointer-events: auto; visibility: visible; transition-delay: 0s; }
+.pf-proj-card[data-active='true'] { opacity: 1; transform: translateY(0); filter: blur(0); pointer-events: auto; }
 /* While the pointer tilts a card, GSAP drives its transform every frame; a
-   CSS transform transition on top would smear each frame into a lag. */
-.pf-proj-card.is-tilting { transition: opacity 0.5s ease, filter 0.5s ease, visibility 0s; }
+   CSS transform transition on top would smear each frame into a lag. The
+   opacity/filter cross-fade is untouched, so a card swapped out mid-tilt
+   still fades rather than cutting. */
+.pf-proj-card.is-tilting { transition: opacity 0.5s ease, filter 0.5s ease; }
 .pf-proj-card-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
 .pf-proj-links { display: flex; gap: 28px; } /* 28px gap = 44px between icon centres, so the enlarged hit areas below don't overlap */
 .pf-proj-links a {

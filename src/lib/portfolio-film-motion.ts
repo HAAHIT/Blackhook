@@ -128,7 +128,8 @@ function hashTarget(): HTMLElement | null {
 function jumpTo(el: HTMLElement) {
   const y = el.getBoundingClientRect().top + window.scrollY;
   if (lenis) lenis.scrollTo(y, { immediate: true, force: true });
-  else window.scrollTo(0, y);
+  // 'instant' overrides the stylesheet's scroll-behavior: smooth.
+  else window.scrollTo({ top: y, behavior: 'instant' });
 }
 
 /* The intent picker is a one-off: once dismissed it stays dismissed on later
@@ -339,9 +340,15 @@ const wait = (ms: number) => new Promise<void>((resolve) => { window.setTimeout(
 // that first, then force a style pass so its faces start loading before
 // asking document.fonts whether loading is done. Deliberately not tied to
 // window 'load', which would also wait on the async analytics script.
+// The link's onerror marks data-pf-fonts="error" (see hitesh.html), so a
+// sheet that already failed before we got here counts as settled instead of
+// waiting on an error event that has come and gone.
 function fontsReady(): Promise<void> {
   const link = document.querySelector<HTMLLinkElement>('link[rel="stylesheet"][href*="fonts.googleapis.com"]');
-  const sheet = !link || (link.sheet && link.media !== 'print')
+  const settled = !link
+    || link.dataset['pfFonts'] === 'error'
+    || (link.sheet !== null && link.media !== 'print');
+  const sheet = settled
     ? Promise.resolve()
     : new Promise<void>((resolve) => {
         link.addEventListener('load', () => resolve(), on({ once: true }));
@@ -612,6 +619,13 @@ function setupCardTilt() {
         },
       });
     }, on());
+    // These tweens live outside the context and destroy kills the return
+    // tween before its onComplete, so reset the card here too — otherwise a
+    // remount mid-hover leaves it tilted and without its transitions.
+    cleanups.push(() => {
+      gsap.set(card, { clearProps: 'transform' });
+      card.classList.remove('is-tilting');
+    });
   });
 }
 
@@ -757,10 +771,22 @@ function setupProjectsStage() {
   const nodes = gsap.utils.toArray<HTMLElement>('.pf-proj-orbit-node');
   if (!pin || !cards.length) return;
 
+  /* Only the active card is visible, so only its links belong in the Tab
+     order: a keyboard user must never land focus on an invisible link. The
+     inactive cards stay in the accessibility tree, though, so a screen reader
+     reading the section still hears all three projects. */
+  const links = cards.map((c) => Array.from(c.querySelectorAll<HTMLElement>('a[href], button')));
+  const syncFocus = () => cards.forEach((c, idx) => {
+    const active = c.getAttribute('data-active') === 'true';
+    links[idx]!.forEach((l) => { if (active) l.removeAttribute('tabindex'); else l.setAttribute('tabindex', '-1'); });
+  });
   const setActive = (i: number) => {
     cards.forEach((c, idx) => idx === i ? c.setAttribute('data-active', 'true') : c.removeAttribute('data-active'));
     nodes.forEach((n, idx) => idx === i ? n.setAttribute('data-active', 'true') : n.removeAttribute('data-active'));
+    syncFocus();
   };
+  syncFocus(); // the markup starts with the first card active
+  cleanups.push(() => links.flat().forEach((l) => l.removeAttribute('tabindex')));
 
   const mm = gsap.matchMedia();
   mm.add('(prefers-reduced-motion: no-preference)', () => {
@@ -870,7 +896,37 @@ export function initPortfolioMotion() {
   // Read the deep link before anything can scroll or rewrite the URL.
   const target = hashTarget();
 
+  /* Deep-link landing. The jump happens at the hand-off, but a webfont swap
+     can still reflow the page after it — fonts can outlast the loader's cap,
+     and reduced motion skips the loader entirely — so every later re-measure
+     lands again, until the visitor takes over the scroll themselves. Browsers
+     without scroll anchoring would otherwise be left short of the section. */
+  let landed = false;
+  let visitorScrolled = false;
+  const land = () => {
+    if (!target || visitorScrolled) return;
+    jumpTo(target);
+    ScrollTrigger.update();
+    landed = true;
+  };
+  if (target) {
+    const takeOver = () => { visitorScrolled = true; };
+    (['wheel', 'touchstart', 'pointerdown', 'keydown'] as const).forEach((type) =>
+      window.addEventListener(type, takeOver, on({ once: true, passive: true })));
+  }
+  const remeasure = () => {
+    if (owner !== gen) return;
+    ScrollTrigger.refresh();
+    if (landed) land();
+  };
+
   ctx = gsap.context(() => {
+    // Arm the hero hidden first, while the loader covers it. Arming splits the
+    // h1 into word spans, which are taller than its own line-height, so it
+    // must happen before anything below measures the layout — pins and the
+    // deep-link jump included — or they'd all be ~20px off. The returned
+    // play() runs when the intro lifts (or at once when it's skipped).
+    const playHero = setupHeroEntrance();
     setupLenis();
     setupCursor();
     setupNav();
@@ -893,24 +949,19 @@ export function initPortfolioMotion() {
       // pin spacers change every offset below them, so any earlier jump
       // would miss. Then force-reveal anything already scrolled past.
       ScrollTrigger.refresh();
-      if (target) {
-        jumpTo(target);
-        ScrollTrigger.update();
-      }
+      land();
       kickPassedReveals();
-      // Arm the hero hidden *now* (it's still behind the loader/intro), then
-      // play it only when the intro curtain lifts — so the entrance doubles
-      // as the title-sequence reveal with no flash of the final hero
-      // beforehand. When the intro is skipped, setupIntro plays it at once.
-      const playHero = setupHeroEntrance();
+      // The hero entrance doubles as the title-sequence reveal when the
+      // intro curtain lifts; when the intro is skipped it plays at once.
       setupIntro(playHero, Boolean(target) || introSeen());
     });
   });
 
-  // Pinned/horizontal sections depend on final layout — re-measure once
-  // images and webfonts have settled (they can outlast the loader's cap).
-  window.addEventListener('load', () => ScrollTrigger.refresh(), on({ once: true }));
-  document.fonts?.ready.then(() => { if (owner === gen) ScrollTrigger.refresh(); });
+  // Pinned/horizontal sections depend on final layout — re-measure (and
+  // re-land a deep link) once the webfonts and the window have settled; both
+  // can finish after the loader's cap, or after reduced motion's instant start.
+  window.addEventListener('load', remeasure, on({ once: true }));
+  fontsReady().then(remeasure);
 }
 
 export function destroyPortfolioMotion() {

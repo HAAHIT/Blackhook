@@ -3,14 +3,17 @@
   <head>
     <meta charset="UTF-8" />
     <!-- /hitesh-v2 was the preview URL for the portfolio redesign, which now
-         lives at /hitesh. This page only forwards old links (keeping any
-         #section) and tells search engines the real page is /hitesh, so the
+         lives at /hitesh. This page only forwards old links — keeping any
+         ?query (e.g. utm_ tags, so analytics on /hitesh still sees them) and
+         #section — and tells search engines the real page is /hitesh, so the
          two don't compete as duplicates. -->
     <meta name="robots" content="noindex, follow" />
     <link rel="canonical" href="https://blackhook.in/hitesh" />
-    <meta http-equiv="refresh" content="0; url=/hitesh" />
     <title>Hitesh Agrawal — Product Manager</title>
-    <script>window.location.replace('/hitesh' + window.location.hash);</script>
+    <script>window.location.replace('/hitesh' + window.location.search + window.location.hash);</script>
+    <!-- Fallback only without JavaScript (a meta refresh can't carry the
+         query or hash, and would race the script above if it ran too). -->
+    <noscript><meta http-equiv="refresh" content="0; url=/hitesh" /></noscript>
   </head>
   <body>
     <p>This page has moved to <a href="/hitesh">blackhook.in/hitesh</a>.</p>
