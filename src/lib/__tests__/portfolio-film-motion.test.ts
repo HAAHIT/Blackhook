@@ -594,6 +594,42 @@ describe('lifecycle regressions', () => {
     expect(scrollSpy).toHaveBeenCalledTimes(1);
   });
 
+  it('still lands a deep link when the visitor taps or scrolls while the loader is up', async () => {
+    window.history.replaceState(null, '', '/#contact');
+    document.body.innerHTML =
+      '<div class="pf-loader"><div class="pf-loader-inner"></div></div>' + INTRO_DOM;
+    const { gsap } = await import('gsap');
+    // Unlike the shared stub, run the hand-off callback the curtain-lift
+    // timeline is given, as the real timeline does when it reaches it.
+    vi.spyOn(gsap, 'timeline').mockImplementation(() => {
+      const t = {
+        to: () => t,
+        fromTo: () => t,
+        set: () => t,
+        kill: () => {},
+        add: (step: unknown) => { if (typeof step === 'function') step(); return t; },
+      };
+      return t as never;
+    });
+    const { default: Lenis } = await import('lenis');
+    const scrollSpy = vi.spyOn(Lenis.prototype, 'scrollTo');
+    const { initPortfolioMotion } = await loadMotion();
+    vi.useFakeTimers();
+    try {
+      initPortfolioMotion();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(document.body.classList.contains('pf-loading')).toBe(true); // still loading
+      window.dispatchEvent(new Event('pointerdown'));
+      window.dispatchEvent(new Event('wheel'));
+      expect(scrollSpy).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(600); // past the loader's minimum: hand-off
+      expect(scrollSpy).toHaveBeenCalledTimes(1);
+      expect(scrollSpy).toHaveBeenCalledWith(expect.any(Number), { immediate: true, force: true });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('does not hold the loader to its cap when the font stylesheet already failed', async () => {
     document.head.insertAdjacentHTML('beforeend',
       '<link data-test-font rel="stylesheet" media="print" data-pf-fonts="error" href="https://fonts.googleapis.com/css2?family=Geist">');

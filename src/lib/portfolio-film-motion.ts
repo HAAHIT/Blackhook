@@ -903,17 +903,20 @@ export function initPortfolioMotion() {
      without scroll anchoring would otherwise be left short of the section. */
   let landed = false;
   let visitorScrolled = false;
+  const takeOver = () => { visitorScrolled = true; };
   const land = () => {
     if (!target || visitorScrolled) return;
     jumpTo(target);
     ScrollTrigger.update();
+    if (!landed) {
+      // Only now does input mean the visitor is steering. While the loader is
+      // up the page can't scroll, so a tap, wheel or key press then must not
+      // cancel the first landing — that would leave them at the top.
+      (['wheel', 'touchstart', 'pointerdown', 'keydown'] as const).forEach((type) =>
+        window.addEventListener(type, takeOver, on({ once: true, passive: true })));
+    }
     landed = true;
   };
-  if (target) {
-    const takeOver = () => { visitorScrolled = true; };
-    (['wheel', 'touchstart', 'pointerdown', 'keydown'] as const).forEach((type) =>
-      window.addEventListener(type, takeOver, on({ once: true, passive: true })));
-  }
   const remeasure = () => {
     if (owner !== gen) return;
     ScrollTrigger.refresh();
