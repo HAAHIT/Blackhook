@@ -70,7 +70,7 @@ export function PortfolioFilm() {
         <div className="pf-intro-inner">
           <div className="pf-intro-topbar">
             <span className="pf-intro-name">Hitesh Agrawal</span>
-            <span className="pf-intro-status"><span className="d" /> Open to senior product roles</span>
+            <span className="pf-intro-status"><span className="d" /> Open to product manager roles</span>
           </div>
 
           <div className="pf-intro-lead">
@@ -225,7 +225,7 @@ export function PortfolioFilm() {
               <div className="pf-hero-copy">
                 <div className="pf-eyebrow pf-reveal">
                   <span className="dot" />
-                  Open to senior product roles — worldwide
+                  Open to product manager roles — worldwide
                 </div>
                 <h1 className="pf-reveal">
                   I help turn fuzzy ideas into <em>shipped</em> product.
@@ -417,7 +417,7 @@ export function PortfolioFilm() {
             <div className="pf-contact-grid">
               <div className="pf-reveal">
                 <div className="pf-section-tag">Contact</div>
-                <h2>Hiring for a senior <em>product seat?</em></h2>
+                <h2>Hiring a <em>product manager?</em></h2>
                 <div className="pf-contact-ctas">
                   <a href={`mailto:${EMAIL}`} className="pf-btn pf-btn-primary pf-magnetic" data-cursor="Email me">
                     Email me <ArrowRight size={13} />
@@ -469,7 +469,7 @@ export function PortfolioFilm() {
       <footer className="pf-footer">
         <div className="pf-footer-inner">
           <span>Hitesh Agrawal · © 2026</span>
-          <span className="pf-footer-status"><span className="d" /> Open to senior product roles</span>
+          <span className="pf-footer-status"><span className="d" /> Open to product manager roles</span>
           <a href="/" className="pf-footer-back">BlackHook Studio <ArrowOut size={11} /></a>
         </div>
       </footer>

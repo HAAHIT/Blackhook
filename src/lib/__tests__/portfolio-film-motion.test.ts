@@ -39,7 +39,12 @@ vi.mock('gsap', () => {
     fromTo: noop,
     timeline,
     utils: { toArray: function () { return []; } },
-    matchMedia: function () { return { add: noop, kill: noop }; },
+    matchMedia: function () { return { add: noop, kill: noop, revert: noop }; },
+    // Runs the setup callback immediately, like the real gsap.context().
+    context: function (fn?: () => void) {
+      if (fn) fn();
+      return { add: function (f: () => void) { return f(); }, revert: noop, kill: noop };
+    },
     globalTimeline: { clear: noop },
   };
   return { gsap: stub, default: stub };
@@ -370,5 +375,161 @@ describe('destroyPortfolioMotion', () => {
     );
     initPortfolioMotion();
     expect(() => destroyPortfolioMotion()).not.toThrow();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Lifecycle regressions: re-init, deep links, the one-off intro, late imports
+// ---------------------------------------------------------------------------
+
+const INTRO_DOM = `
+  <div class="pf-intro"><div class="pf-intro-inner">
+    <button data-pf-intro="work">Work</button>
+    <button data-pf-intro="projects">Projects</button>
+    <button data-pf-intro="skip">Skip</button>
+  </div></div>
+  <main><section id="contact">Contact</section></main>
+`;
+
+describe('lifecycle regressions', () => {
+  beforeEach(() => {
+    vi.resetModules();
+    setViewportWidth(1200);
+    installMatchMedia();
+    mockCanvasGetContext(null, null);
+    window.localStorage.clear();
+    window.history.replaceState(null, '', '/');
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    teardownDom();
+    window.localStorage.clear();
+    window.history.replaceState(null, '', '/');
+  });
+
+  it('re-arms already-split headings on re-init instead of stranding them hidden', async () => {
+    document.body.innerHTML = `<div class="pf-section-head"><h2>Projects I'm <em>building</em></h2></div>`;
+    const { gsap } = await import('gsap');
+    const setSpy = vi.spyOn(gsap, 'set');
+    const { initPortfolioMotion, destroyPortfolioMotion } = await import('../portfolio-film-motion');
+
+    initPortfolioMotion();
+    destroyPortfolioMotion();
+    setSpy.mockClear();
+    initPortfolioMotion();
+
+    const words = Array.from(document.querySelectorAll('h2 .pf-word-i'));
+    // Split exactly once, text intact.
+    expect(words.map((w) => w.textContent)).toEqual(['Projects', "I'm", 'building']);
+    // The second init armed those same spans, so its reveal has words to play.
+    const armed = setSpy.mock.calls.some(([targets]) =>
+      Array.isArray(targets) && targets.length === words.length && targets.every((t, i) => t === words[i]));
+    expect(armed).toBe(true);
+  });
+
+  it('leaves headings static under reduced motion', async () => {
+    installMatchMedia((q) => q.includes('prefers-reduced-motion: reduce'));
+    document.body.innerHTML = `<div class="pf-section-head"><h2>Worth <em>noting</em></h2></div>`;
+    const { initPortfolioMotion } = await import('../portfolio-film-motion');
+    initPortfolioMotion();
+    expect(document.querySelectorAll('h2 .pf-word-i')).toHaveLength(0);
+    expect(document.querySelector('h2')!.textContent).toBe('Worth noting');
+  });
+
+  it('shows the intro picker on a first visit', async () => {
+    document.body.innerHTML = INTRO_DOM;
+    const { initPortfolioMotion } = await import('../portfolio-film-motion');
+    initPortfolioMotion();
+    expect(document.querySelector<HTMLElement>('.pf-intro')!.hidden).toBe(false);
+  });
+
+  it('remembers a dismissal and skips the picker on the next visit', async () => {
+    document.body.innerHTML = INTRO_DOM;
+    const first = await import('../portfolio-film-motion');
+    first.initPortfolioMotion();
+    document.querySelector<HTMLButtonElement>('[data-pf-intro="work"]')!.click();
+    expect(window.localStorage.getItem('pf-intro-seen')).toBe('1');
+    first.destroyPortfolioMotion();
+
+    // A fresh page load.
+    vi.resetModules();
+    document.body.innerHTML = INTRO_DOM;
+    const second = await import('../portfolio-film-motion');
+    second.initPortfolioMotion();
+    expect(document.querySelector<HTMLElement>('.pf-intro')!.hidden).toBe(true);
+  });
+
+  it('skips the picker for a deep link and lands on the linked section', async () => {
+    window.history.replaceState(null, '', '/#contact');
+    document.body.innerHTML = INTRO_DOM;
+    const { default: Lenis } = await import('lenis');
+    const scrollSpy = vi.spyOn(Lenis.prototype, 'scrollTo');
+    const { initPortfolioMotion } = await import('../portfolio-film-motion');
+    initPortfolioMotion();
+    expect(document.querySelector<HTMLElement>('.pf-intro')!.hidden).toBe(true);
+    expect(scrollSpy).toHaveBeenCalledWith(expect.any(Number), { immediate: true, force: true });
+    // Not marked as seen: the visitor never saw it.
+    expect(window.localStorage.getItem('pf-intro-seen')).toBeNull();
+  });
+
+  it('ignores a hash that names no element, and survives a malformed one', async () => {
+    const { initPortfolioMotion, destroyPortfolioMotion } = await import('../portfolio-film-motion');
+    for (const hash of ['#nope', '#%E0%A4%A']) {
+      window.history.replaceState(null, '', '/' + hash);
+      document.body.innerHTML = INTRO_DOM;
+      expect(() => initPortfolioMotion()).not.toThrow();
+      expect(document.querySelector<HTMLElement>('.pf-intro')!.hidden).toBe(false);
+      destroyPortfolioMotion();
+    }
+  });
+
+  it('does not mount WebGL that finishes loading after destroy', async () => {
+    vi.restoreAllMocks();
+    mockCanvasGetContext({});
+    setupMinimalDom();
+    const { Backdrop } = await import('../portfolio-webgl');
+    const { PortfolioSphere } = await import('../portfolio-sphere');
+    const backdropMount = vi.spyOn(Backdrop, 'mount');
+    const sphereMount = vi.spyOn(PortfolioSphere, 'mount');
+    const { initPortfolioMotion, destroyPortfolioMotion } = await import('../portfolio-film-motion');
+
+    initPortfolioMotion();
+    destroyPortfolioMotion(); // before the lazy chunks resolve
+    await new Promise((r) => setTimeout(r, 30));
+
+    expect(backdropMount).not.toHaveBeenCalled();
+    expect(sphereMount).not.toHaveBeenCalled();
+  });
+
+  it('mounts WebGL once when the page stays up (control for the test above)', async () => {
+    vi.restoreAllMocks();
+    mockCanvasGetContext({});
+    setupMinimalDom();
+    const { Backdrop } = await import('../portfolio-webgl');
+    const { PortfolioSphere } = await import('../portfolio-sphere');
+    const backdropMount = vi.spyOn(Backdrop, 'mount');
+    const sphereMount = vi.spyOn(PortfolioSphere, 'mount');
+    const { initPortfolioMotion } = await import('../portfolio-film-motion');
+
+    initPortfolioMotion();
+    await new Promise((r) => setTimeout(r, 30));
+
+    expect(backdropMount).toHaveBeenCalledTimes(1);
+    expect(sphereMount).toHaveBeenCalledTimes(1);
+  });
+
+  it('removes its listeners on destroy', async () => {
+    document.body.innerHTML = INTRO_DOM;
+    const { gsap } = await import('gsap');
+    const { initPortfolioMotion, destroyPortfolioMotion } = await import('../portfolio-film-motion');
+    initPortfolioMotion();
+    destroyPortfolioMotion();
+    const timelineSpy = vi.spyOn(gsap, 'timeline');
+    // A click after destroy must not run the dismiss handler (which would
+    // build the curtain-lift timeline on a torn-down page).
+    document.querySelector<HTMLButtonElement>('[data-pf-intro="work"]')!.click();
+    expect(timelineSpy).not.toHaveBeenCalled();
+    expect(window.localStorage.getItem('pf-intro-seen')).toBeNull();
   });
 });

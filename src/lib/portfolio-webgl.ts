@@ -134,6 +134,7 @@ class BackdropManager {
   private scene: Scene | null = null;
   private camera: OrthographicCamera | null = null;
   private material: ShaderMaterial | null = null;
+  private mesh: Mesh | null = null;
   private raf: number | null = null;
   private container: HTMLElement | null = null;
   private start = 0;
@@ -150,6 +151,8 @@ class BackdropManager {
   private onVis: (() => void) | null = null;
 
   mount(el: HTMLElement) {
+    // Re-mounting replaces the old canvas rather than stacking a second one.
+    if (this.renderer) this.destroy();
     this.container = el;
 
     const renderer = new WebGLRenderer({ antialias: false, alpha: false, powerPreference: 'high-performance', preserveDrawingBuffer: true });
@@ -178,7 +181,9 @@ class BackdropManager {
         uHashLut: { value: buildHashLut() },
       },
     });
-    scene.add(new Mesh(new PlaneGeometry(2, 2), material));
+    const mesh = new Mesh(new PlaneGeometry(2, 2), material);
+    scene.add(mesh);
+    this.mesh = mesh;
 
     this.renderer = renderer;
     this.scene = scene;
@@ -261,13 +266,18 @@ class BackdropManager {
     if (this.onPointer) window.removeEventListener('pointermove', this.onPointer);
     if (this.onVis) document.removeEventListener('visibilitychange', this.onVis);
     (this.material?.uniforms['uHashLut'].value as DataTexture | undefined)?.dispose();
+    this.mesh?.geometry.dispose();
     this.material?.dispose();
     this.renderer?.dispose();
+    // Release the GL context now rather than whenever GC gets to it; browsers
+    // cap live contexts, and dev hot reloads would otherwise pile them up.
+    this.renderer?.forceContextLoss();
     this.renderer?.domElement.remove();
     this.renderer = null;
     this.scene = null;
     this.camera = null;
     this.material = null;
+    this.mesh = null;
     this.container = null;
     this.onResize = null;
     this.onPointer = null;

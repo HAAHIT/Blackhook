@@ -82,9 +82,65 @@ let lenis: Lenis | null = null;
 let lenisRaf: number | null = null;
 let backdrop: { destroy: () => void } | null = null;
 let pageSphere: { setMorphState: (n: number) => void; setProgress: (n: number) => void; destroy: () => void } | null = null;
-let counters: { el: HTMLElement; run: () => void }[] = [];
 const isTouch = () => window.matchMedia('(pointer: coarse)').matches;
 const prefersReduced = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+/* Lifecycle. React StrictMode runs init → destroy → init in development, and
+   any real unmount must leave nothing behind, so every init owns:
+     · a generation number — async work (lazy three.js imports, the loader's
+       readiness wait) checks it and bails if a destroy happened meanwhile;
+     · a gsap.context — every tween, set, ScrollTrigger and matchMedia made
+       inside it is reverted on destroy, so a second init starts from the
+       markup's own styles rather than half-finished inline ones;
+     · an AbortController — every DOM listener passes `on()` as its options,
+       so destroy removes them all in one call;
+     · a list of one-off cleanups for anything else (rAF loops, inert, nodes
+       we inserted). */
+let gen = 0;
+let ctx: gsap.Context | null = null;
+let ac = new AbortController();
+let cleanups: Array<() => void> = [];
+const on = (opts: AddEventListenerOptions = {}): AddEventListenerOptions => ({ ...opts, signal: ac.signal });
+// Run fn inside the live context (recorded for revert), unless the init that
+// scheduled it has since been destroyed.
+const inContext = (owner: number, fn: () => void) => {
+  if (owner !== gen || !ctx) return;
+  ctx.add(fn);
+};
+
+/* The loader and intro are React-rendered, so hide them rather than removing
+   nodes React still owns (a removed node makes React's own unmount throw). */
+function retire(el: HTMLElement) {
+  el.hidden = true;
+  el.style.display = 'none';
+}
+
+/* A deep link (/hitesh#contact) names the section the visitor came for: skip
+   the intent picker and land them on it. getElementById, not querySelector,
+   so an arbitrary hash can't throw as an invalid selector. */
+function hashTarget(): HTMLElement | null {
+  let id = window.location.hash.slice(1);
+  if (!id) return null;
+  try { id = decodeURIComponent(id); } catch { /* keep the raw hash */ }
+  return document.getElementById(id);
+}
+
+function jumpTo(el: HTMLElement) {
+  const y = el.getBoundingClientRect().top + window.scrollY;
+  if (lenis) lenis.scrollTo(y, { immediate: true, force: true });
+  else window.scrollTo(0, y);
+}
+
+/* The intent picker is a one-off: once dismissed it stays dismissed on later
+   visits. Storage can be unavailable (privacy modes), so failures just mean
+   the picker shows again. */
+const INTRO_KEY = 'pf-intro-seen';
+function introSeen(): boolean {
+  try { return window.localStorage.getItem(INTRO_KEY) === '1'; } catch { return false; }
+}
+function markIntroSeen() {
+  try { window.localStorage.setItem(INTRO_KEY, '1'); } catch { /* not persisted */ }
+}
 
 /* Probe for a usable WebGL context once, before constructing any three.js
    renderer. Without this, three.js logs a barrage of context-creation errors
@@ -114,7 +170,10 @@ function setupLenis() {
 }
 
 function splitWords(el: HTMLElement): HTMLElement[] {
-  if (!el || el.dataset['split'] === '1') return [];
+  if (!el) return [];
+  // Already split by an earlier init: hand back the same word spans, so a
+  // re-init re-arms and reveals them instead of leaving them hidden.
+  if (el.dataset['split'] === '1') return Array.from(el.querySelectorAll<HTMLElement>('.pf-word-i'));
   el.dataset['split'] = '1';
   const tmp = document.createElement('div');
   tmp.innerHTML = el.innerHTML;
@@ -154,21 +213,26 @@ function setupCursor() {
     if (first) { el.classList.add('on'); rx = e.clientX; ry = e.clientY; first = false; }
     tx = e.clientX; ty = e.clientY;
     if (dot) gsap.to(dot, { x: tx, y: ty, duration: 0.1, ease: 'power3.out', overwrite: 'auto' });
-  });
-  window.addEventListener('pointerleave', () => el.classList.add('hide'));
-  window.addEventListener('pointerenter', () => el.classList.remove('hide'));
-  window.addEventListener('pointerdown', () => el.classList.add('press'));
-  window.addEventListener('pointerup', () => el.classList.remove('press'));
+  }, on());
+  window.addEventListener('pointerleave', () => el.classList.add('hide'), on());
+  window.addEventListener('pointerenter', () => el.classList.remove('hide'), on());
+  window.addEventListener('pointerdown', () => el.classList.add('press'), on());
+  window.addEventListener('pointerup', () => el.classList.remove('press'), on());
 
   // The ring trails the cursor; in label/disc modes it settles faster so
   // the text feels "attached" rather than lagging behind.
+  let raf = 0;
   const tick = () => {
     const ease = el.classList.contains('label') ? 0.22 : 0.14;
     rx += (tx - rx) * ease; ry += (ty - ry) * ease;
     if (ring) ring.style.transform = `translate3d(${rx}px,${ry}px,0) translate(-50%,-50%)`;
-    requestAnimationFrame(tick);
+    raf = requestAnimationFrame(tick);
   };
-  requestAnimationFrame(tick);
+  raf = requestAnimationFrame(tick);
+  cleanups.push(() => {
+    cancelAnimationFrame(raf);
+    el.classList.remove('on', 'hide', 'press', 'link', 'label');
+  });
 
   // Morph the cursor by intent: labelled disc over [data-cursor] elements,
   // a slim gold ring over any other interactive target.
@@ -185,26 +249,27 @@ function setupCursor() {
     } else {
       el.classList.remove('link', 'label');
     }
-  });
+  }, on());
 }
 
-/* Gold spotlight that tracks the pointer inside each card surface. */
+/* Gold spotlight that tracks the pointer across each work panel
+   (drawn by .pf-wpanel::before from --mx/--my). */
 function setupSpotlight() {
   if (isTouch()) return;
-  document.querySelectorAll<HTMLElement>('.pf-proj-card, .pf-wpanel').forEach((card) => {
+  document.querySelectorAll<HTMLElement>('.pf-wpanel').forEach((card) => {
     card.addEventListener('pointermove', (e) => {
       const r = card.getBoundingClientRect();
       card.style.setProperty('--mx', `${((e.clientX - r.left) / r.width) * 100}%`);
       card.style.setProperty('--my', `${((e.clientY - r.top) / r.height) * 100}%`);
-    });
+    }, on());
   });
 }
 
 function setupMagnetic() {
-  if (isTouch()) return;
+  if (isTouch() || prefersReduced()) return;
   document.querySelectorAll<HTMLElement>('.pf-magnetic').forEach((el) => {
     let rect: DOMRect | null = null;
-    el.addEventListener('pointerenter', () => { rect = el.getBoundingClientRect(); });
+    el.addEventListener('pointerenter', () => { rect = el.getBoundingClientRect(); }, on());
     el.addEventListener('pointermove', (e) => {
       if (!rect) rect = el.getBoundingClientRect();
       gsap.to(el, {
@@ -212,11 +277,11 @@ function setupMagnetic() {
         y: (e.clientY - (rect.top + rect.height / 2)) * 0.3,
         duration: 0.5, ease: 'power3.out',
       });
-    });
+    }, on());
     el.addEventListener('pointerleave', () => {
       rect = null;
       gsap.to(el, { x: 0, y: 0, duration: 0.8, ease: 'elastic.out(1,0.5)' });
-    });
+    }, on());
   });
 }
 
@@ -226,18 +291,25 @@ function setupWebGL() {
   const el = document.querySelector<HTMLElement>('.pf-webgl');
   if (!el) return;
   if (isTouch() || prefersReduced() || window.innerWidth < 760 || !hasWebGL()) return;
+  const owner = gen;
   // Lazy-load three.js only on capable desktops, after first paint.
   import('./portfolio-webgl').then(({ Backdrop }) => {
+    // A destroy (or StrictMode's dev remount) can land before the chunk
+    // does; mounting then would leave an orphaned canvas and render loop.
+    if (owner !== gen) return;
     try {
       Backdrop.mount(el);
     } catch {
       return;
     }
     backdrop = Backdrop;
-    requestAnimationFrame(() => el.classList.add('on'));
-    ScrollTrigger.create({
-      trigger: '.pf-hero', start: 'top top', end: 'bottom top',
-      onUpdate: (self) => Backdrop.setScroll(self.progress),
+    requestAnimationFrame(() => { if (owner === gen) el.classList.add('on'); });
+    cleanups.push(() => el.classList.remove('on'));
+    inContext(owner, () => {
+      ScrollTrigger.create({
+        trigger: '.pf-hero', start: 'top top', end: 'bottom top',
+        onUpdate: (self) => Backdrop.setScroll(self.progress),
+      });
     });
   }).catch(() => { /* WebGL unavailable — CSS aurora fallback stays */ });
 }
@@ -251,61 +323,94 @@ function setupProgress() {
   });
 }
 
-/* Intro preloader — counts to 100, then curtains up and hands off to
-   the hero entrance. On reduced-motion it's removed instantly. */
+/* Intro preloader — holds the page while the webfonts load (so the first
+   layout the visitor sees, and every pin measured from it, is the final one),
+   then counts out to 100, curtains up and hands off. It waits for real
+   readiness rather than a fixed timer: a cached visit clears in about a
+   second, and a slow network is capped so the page is never held hostage.
+   On reduced motion it's skipped instantly. */
+const LOADER_MIN_MS = 500;
+const LOADER_MAX_MS = 2500;
+const wait = (ms: number) => new Promise<void>((resolve) => { window.setTimeout(resolve, ms); });
+
+// Resolves once the webfonts have loaded — the only thing that moves this
+// layout (the one image has fixed dimensions). The Google Fonts stylesheet
+// loads async (media="print", swapped to "all" by its onload), so wait for
+// that first, then force a style pass so its faces start loading before
+// asking document.fonts whether loading is done. Deliberately not tied to
+// window 'load', which would also wait on the async analytics script.
+function fontsReady(): Promise<void> {
+  const link = document.querySelector<HTMLLinkElement>('link[rel="stylesheet"][href*="fonts.googleapis.com"]');
+  const sheet = !link || (link.sheet && link.media !== 'print')
+    ? Promise.resolve()
+    : new Promise<void>((resolve) => {
+        link.addEventListener('load', () => resolve(), on({ once: true }));
+        link.addEventListener('error', () => resolve(), on({ once: true }));
+      });
+  return sheet
+    .then(() => {
+      void document.body.offsetHeight; // style pass: kicks off the font loads
+      return document.fonts?.ready;
+    })
+    .then(() => undefined);
+}
+
 function setupPreloader(done: () => void) {
   const loader = document.querySelector<HTMLElement>('.pf-loader');
-  if (!loader || prefersReduced()) {
-    loader?.remove();
+  if (!loader || loader.hidden || prefersReduced()) {
+    if (loader) retire(loader);
     done();
     return;
   }
   const num = loader.querySelector<HTMLElement>('[data-pf-load]');
   const bar = loader.querySelector<HTMLElement>('.pf-loader-bar span');
+  const inner = loader.querySelector<HTMLElement>('.pf-loader-inner');
 
   lenis?.stop();
   document.body.classList.add('pf-loading');
 
   const counter = { v: 0 };
-  const tl = gsap.timeline();
-  tl.to(counter, {
-    v: 100, duration: 1.15, ease: 'power2.inOut',
-    onUpdate: () => {
-      if (num) num.textContent = String(Math.round(counter.v));
-      if (bar) bar.style.transform = `scaleX(${counter.v / 100})`;
-    },
-  });
-  tl.to('.pf-loader-inner', { y: -24, opacity: 0, duration: 0.5, ease: 'power2.in' }, '+=0.12');
-  tl.to(loader, {
-    yPercent: -100, duration: 0.95, ease: 'expo.inOut',
-    onComplete: () => loader.remove(),
-  }, '<0.05');
-  tl.add(() => {
-    document.body.classList.remove('pf-loading');
-    lenis?.start();
-    done();
-  }, '<0.18');
+  const render = () => {
+    if (num) num.textContent = String(Math.round(counter.v));
+    if (bar) bar.style.transform = `scaleX(${counter.v / 100})`;
+  };
+  // Creep toward 90 while we wait; the last stretch runs once ready.
+  const creep = gsap.to(counter, { v: 90, duration: LOADER_MAX_MS / 1000, ease: 'power2.out', onUpdate: render });
+
+  const owner = gen;
+  Promise.all([
+    Promise.race([fontsReady(), wait(LOADER_MAX_MS)]),
+    wait(LOADER_MIN_MS),
+  ]).then(() => inContext(owner, () => {
+    creep.kill();
+    const tl = gsap.timeline();
+    tl.to(counter, { v: 100, duration: 0.3, ease: 'power2.out', onUpdate: render });
+    if (inner) tl.to(inner, { y: -24, opacity: 0, duration: 0.5, ease: 'power2.in' }, '+=0.08');
+    tl.to(loader, {
+      yPercent: -100, duration: 0.95, ease: 'expo.inOut',
+      onComplete: () => retire(loader),
+    }, '<0.05');
+    // Run the hand-off inside the context too, so whatever it arms (hero
+    // hidden state, the intro overlay) is reverted by a later destroy.
+    tl.add(() => inContext(owner, () => {
+      document.body.classList.remove('pf-loading');
+      lenis?.start();
+      done();
+    }), '<0.18');
+  }));
 }
 
 /* Intent picker — a one-off "what brings you here" step shown right after
    the loader curtain lifts. A brief bio orients first-time visitors, then
-   their choice jumps straight to the relevant section. Reduced-motion and
-   no-element cases skip it instantly, same contract as the preloader. */
-function setupIntro(done: () => void) {
-  // Announces a calm moment (no scripted entrance/transition tween running)
-  // for deferred main-thread work such as the session recorder's snapshot.
-  let settledFired = false;
-  const settled = () => {
-    if (settledFired) return;
-    settledFired = true;
-    window.dispatchEvent(new Event('pf:settled'));
-  };
-
+   their choice jumps straight to the relevant section. Skipped instantly
+   (same contract as the preloader) on reduced motion, for returning visitors
+   who already dismissed it, and for deep links, which already say where the
+   visitor wants to go. */
+function setupIntro(done: () => void, skip: boolean) {
   const intro = document.querySelector<HTMLElement>('.pf-intro');
-  if (!intro || prefersReduced()) {
-    intro?.remove();
+  if (!intro || intro.hidden || skip || prefersReduced()) {
+    if (intro) retire(intro);
     done();
-    settled();
     return;
   }
 
@@ -321,12 +426,13 @@ function setupIntro(done: () => void) {
   );
   backdrop.forEach((el) => { el.inert = true; });
   const releaseBackdrop = () => backdrop.forEach((el) => { el.inert = false; });
+  cleanups.push(releaseBackdrop);
 
   const parts = intro.querySelectorAll<HTMLElement>(
     '.pf-intro-orb, .pf-intro-eyebrow, .pf-intro-bio, .pf-intro-question, .pf-intro-options'
   );
   gsap.set(parts, { y: 16, opacity: 0, filter: 'blur(6px)' });
-  gsap.to(parts, { y: 0, opacity: 1, filter: 'blur(0px)', duration: 0.8, ease: EASE_CINE, stagger: 0.08, delay: 0.1, onComplete: settled });
+  gsap.to(parts, { y: 0, opacity: 1, filter: 'blur(0px)', duration: 0.8, ease: EASE_CINE, stagger: 0.08, delay: 0.1 });
   gsap.set('.pf-intro-orb', { scale: 0.5 });
   gsap.to('.pf-intro-orb', { scale: 1, duration: 1.1, ease: EASE_SPRING, delay: 0.1 });
 
@@ -336,10 +442,11 @@ function setupIntro(done: () => void) {
   const dismiss = (targetSelector: string | null) => {
     if (dismissing) return;
     dismissing = true;
+    markIntroSeen();
 
     const tl = gsap.timeline({
       onComplete: () => {
-        intro.remove();
+        retire(intro);
         releaseBackdrop();
         document.body.classList.remove('pf-loading');
         lenis?.start();
@@ -348,7 +455,6 @@ function setupIntro(done: () => void) {
         // curtain lift IS the title-sequence reveal. If they jumped to a
         // section, the hero still arms itself for when they scroll back up.
         done();
-        settled();
         if (targetSelector) {
           const el = document.querySelector<HTMLElement>(targetSelector);
           if (el) {
@@ -369,7 +475,7 @@ function setupIntro(done: () => void) {
     btn.addEventListener('click', () => {
       const choice = btn.dataset['pfIntro'];
       dismiss(choice === 'work' ? '#work' : choice === 'projects' ? '#projects' : null);
-    }, { once: true });
+    }, on({ once: true }));
   });
 
   // Scroll-to-enter: a downward wheel or swipe lifts the curtain straight into
@@ -382,12 +488,12 @@ function setupIntro(done: () => void) {
   const atBottom = () => intro.scrollHeight - intro.scrollTop - intro.clientHeight <= 4;
   intro.addEventListener('wheel', (e) => {
     if (e.deltaY > 0 && atBottom()) dismiss(null);
-  }, { passive: true });
+  }, on({ passive: true }));
   let touchY = 0;
-  intro.addEventListener('touchstart', (e) => { touchY = e.touches[0]?.clientY ?? 0; }, { passive: true });
+  intro.addEventListener('touchstart', (e) => { touchY = e.touches[0]?.clientY ?? 0; }, on({ passive: true }));
   intro.addEventListener('touchmove', (e) => {
     if (touchY - (e.touches[0]?.clientY ?? 0) > 8 && atBottom()) dismiss(null);
-  }, { passive: true });
+  }, on({ passive: true }));
 
   // Keyboard access: move focus into the dialog so the choices are reachable,
   // and let Escape skip straight through like the "just exploring" path.
@@ -407,7 +513,7 @@ function setupIntro(done: () => void) {
       if (e.shiftKey && active === first) { e.preventDefault(); last.focus(); }
       else if (!e.shiftKey && active === last) { e.preventDefault(); first.focus(); }
     }
-  });
+  }, on());
 }
 
 /* Hero entrance, split into arm + play so it never flashes. We hide the hero
@@ -422,7 +528,6 @@ function setupHeroEntrance(): () => void {
   const h1 = document.querySelector<HTMLElement>('.pf-hero h1');
   const sub = document.querySelector<HTMLElement>('.pf-hero-sub');
   const ctas = document.querySelector<HTMLElement>('.pf-hero-ctas');
-  const facts = document.querySelectorAll<HTMLElement>('.pf-fact');
   const words = h1 ? splitWords(h1) : [];
 
   // Arm: hide everything now, before the curtain ever lifts.
@@ -430,7 +535,6 @@ function setupHeroEntrance(): () => void {
   if (words.length) gsap.set(words, { yPercent: 115, opacity: 0, filter: 'blur(6px)' });
   if (sub) gsap.set(sub, { y: 24, opacity: 0, filter: 'blur(8px)' });
   if (ctas) gsap.set(Array.from(ctas.children), { y: 16, opacity: 0, filter: 'blur(5px)' });
-  if (facts.length) gsap.set(facts, { y: 14, opacity: 0, filter: 'blur(5px)' });
 
   // Play: the staggered cinematic reveal, fired when the intro dismisses.
   return () => {
@@ -439,7 +543,6 @@ function setupHeroEntrance(): () => void {
     if (words.length) tl.to(words, { yPercent: 0, opacity: 1, filter: 'blur(0px)', duration: 1.1, ease: EASE_CINE, stagger: 0.06 }, 0.1);
     if (sub) tl.to(sub, { y: 0, opacity: 1, filter: 'blur(0px)', duration: 0.95, ease: EASE_CINE }, 0.55);
     if (ctas) tl.to(ctas.children, { y: 0, opacity: 1, filter: 'blur(0px)', duration: 0.7, ease: EASE_CINE, stagger: 0.1 }, 0.7);
-    if (facts.length) tl.to(facts, { y: 0, opacity: 1, filter: 'blur(0px)', duration: 0.7, ease: EASE_CINE, stagger: 0.08 }, 0.85);
   };
 }
 
@@ -447,10 +550,12 @@ function setupHeroEntrance(): () => void {
 function setupReveals() {
   reveals = [];
   revealed = new WeakSet();
+  // Reduced motion: content simply stays where the markup puts it.
+  if (prefersReduced()) return;
 
   // Big serif headings keep the masked word-rise (our most premium move),
   // now timed on mira's cine curve with a faint blur clearing per word.
-  document.querySelectorAll<HTMLElement>('.pf-section-head h2, .pf-work-head h2, .pf-contact h2').forEach((h) => {
+  document.querySelectorAll<HTMLElement>('.pf-section-head h2, .pf-work-head h2, .pf-recog-heading, .pf-contact h2').forEach((h) => {
     const words = splitWords(h);
     gsap.set(words, { yPercent: 115, opacity: 0, filter: 'blur(5px)' });
     const play = makeReveal(h, () => gsap.to(words, { yPercent: 0, opacity: 1, filter: 'blur(0px)', duration: 1.0, ease: EASE_CINE, stagger: 0.05 }));
@@ -462,18 +567,10 @@ function setupReveals() {
     revealLift(el, { y: 16, blur: 6, duration: 0.85, start: 'top 90%' });
   });
 
-  // Experience rows — gentle flip so the timeline feels like turning pages.
-  document.querySelectorAll<HTMLElement>('.pf-xp').forEach((el) => {
-    revealLift(el, { y: 34, rotateX: 12, blur: 8, duration: 1.0 });
-  });
-
   // Card surfaces get the full mira fingerprint: rise + hard 3D flip +
   // scale-up + blur-to-sharp, landing on a spring overshoot.
   revealLift(Array.from(document.querySelectorAll<HTMLElement>('.pf-principle')),
     { y: 44, rotateX: 24, scale: 0.94, blur: 10, duration: 1.05, ease: EASE_SPRING, stagger: 0.1, start: 'top 86%' });
-
-  revealLift(Array.from(document.querySelectorAll<HTMLElement>('.pf-skill-group')),
-    { y: 30, rotateX: 14, blur: 8, duration: 0.95, stagger: 0.12, start: 'top 86%' });
 
   revealLift(document.querySelector<HTMLElement>('.pf-contact-grid > div:first-child'),
     { y: 38, rotateX: 12, blur: 9, duration: 1.0 });
@@ -487,56 +584,40 @@ function setupReveals() {
   }
 }
 
-function setupCounters() {
-  counters = [];
-  document.querySelectorAll<HTMLElement>('[data-pf-counter]').forEach((el) => {
-    const target = parseFloat(el.dataset['pfCounter']!);
-    const suffix = el.dataset['pfSuffix'] ?? '';
-    el.textContent = '0' + suffix;
-    let started = false;
-    const run = () => {
-      if (started) return;
-      started = true;
-      const obj = { v: 0 };
-      gsap.to(obj, { v: target, duration: 2.0, ease: 'expo.out',
-        onUpdate: () => { el.textContent = Math.round(obj.v) + suffix; } });
-    };
-    counters.push({ el, run });
-    ScrollTrigger.create({ trigger: el, start: 'top 95%', once: true, onEnter: run });
-  });
-}
-
-// Fire counters already in view (e.g. hero stats) once scrolling unlocks —
-// ScrollTrigger won't reliably onEnter for elements above the start line at load.
-function kickVisibleCounters() {
-  const vh = window.innerHeight;
-  counters.forEach(({ el, run }) => {
-    const r = el.getBoundingClientRect();
-    if (r.top < vh && r.bottom > 0) run();
-  });
-}
-
+/* Pointer tilt on the active project card. While tilting, the card drops its
+   CSS transform transition (.is-tilting) so GSAP drives every frame directly,
+   and once it settles the inline transform is cleared so the stylesheet's
+   active/inactive offsets apply again when the scrub swaps cards. */
 function setupCardTilt() {
-  if (isTouch()) return;
+  if (isTouch() || prefersReduced()) return;
   document.querySelectorAll<HTMLElement>('.pf-proj-card').forEach((card) => {
     let rect: DOMRect | null = null;
-    card.addEventListener('pointerenter', () => { rect = card.getBoundingClientRect(); });
+    card.addEventListener('pointerenter', () => {
+      rect = card.getBoundingClientRect();
+      card.classList.add('is-tilting');
+    }, on());
     card.addEventListener('pointermove', (e) => {
       if (!rect) rect = card.getBoundingClientRect();
       const px = (e.clientX - rect.left) / rect.width;
       const py = (e.clientY - rect.top) / rect.height;
-      gsap.to(card, { rotateX: (py - 0.5) * -5, rotateY: (px - 0.5) * 6, transformPerspective: 900, duration: 0.45, ease: 'power2.out' });
-    });
+      gsap.to(card, { rotateX: (py - 0.5) * -5, rotateY: (px - 0.5) * 6, transformPerspective: 900, duration: 0.45, ease: 'power2.out', overwrite: 'auto' });
+    }, on());
     card.addEventListener('pointerleave', () => {
       rect = null;
-      gsap.to(card, { rotateX: 0, rotateY: 0, duration: 0.85, ease: 'elastic.out(1,0.4)' });
-    });
+      gsap.to(card, {
+        rotateX: 0, rotateY: 0, duration: 0.85, ease: 'elastic.out(1,0.4)', overwrite: 'auto',
+        onComplete: () => {
+          gsap.set(card, { clearProps: 'transform' });
+          card.classList.remove('is-tilting');
+        },
+      });
+    }, on());
   });
 }
 
 function setupWordmark() {
   const wm = document.querySelector<HTMLElement>('.pf-wordmark');
-  if (!wm) return;
+  if (!wm || prefersReduced()) return;
   gsap.set(wm, { y: 50, opacity: 0, filter: 'blur(16px)' });
   ScrollTrigger.create({ trigger: wm, start: 'top 95%', once: true,
     onEnter: () => gsap.to(wm, { y: 0, opacity: 1, filter: 'blur(0px)', duration: 1.8, ease: EASE_CINE }) });
@@ -563,10 +644,12 @@ function setupHeroParallax() {
 function setupSphereStage() {
   const el = document.querySelector<HTMLElement>('.pf-sphere-stage');
   if (!el || isTouch() || prefersReduced() || !hasWebGL()) return;
+  const owner = gen;
   import('./portfolio-sphere').then(({ PortfolioSphere }) => {
+    if (owner !== gen) return; // destroyed while the chunk loaded
     try { PortfolioSphere.mount(el); } catch { return; }
     pageSphere = PortfolioSphere;
-    setupSphereMorph();
+    inContext(owner, setupSphereMorph);
   }).catch(() => { /* WebGL unavailable — page just shows the CSS backdrop */ });
 }
 
@@ -577,7 +660,6 @@ function setupSphereMorph() {
     ['#top', 0],          // hero — calm, faint wave
     ['#work', 1],         // selected work — rippling
     ['#projects', 2],     // building — turbulent
-    ['#skills', 3],       // skills — swollen scatter
     ['#principles', 3],   // principles — swollen scatter
     ['#recognition', 4],  // recognition — grand
     ['#contact', 4],      // contact — grand finale
@@ -597,7 +679,6 @@ function setupSphereMorph() {
 function setupHorizontalWork() {
   const section = document.querySelector<HTMLElement>('.pf-work');
   const track = document.querySelector<HTMLElement>('.pf-work-track');
-  const railFill = document.querySelector<HTMLElement>('.pf-work-rail-fill');
   const dots = gsap.utils.toArray<HTMLElement>('.pf-work-dot');
   if (!section || !track) return;
 
@@ -618,7 +699,6 @@ function setupHorizontalWork() {
       trigger: section, start: 'top top', end: () => '+=' + amount(),
       pin: true, scrub: 1, anticipatePin: 1, invalidateOnRefresh: true, refreshPriority: 2, animation: tween,
       onUpdate: (self) => {
-        if (railFill) railFill.style.transform = `scaleX(${self.progress})`;
         pageSphere?.setProgress(self.progress);
         setActiveDot(self.progress);
       },
@@ -657,7 +737,9 @@ function setupHorizontalWork() {
     return () => { cleanups.forEach((c) => c()); st.kill(); tween.kill(); };
   });
 
-  mm.add('(max-width: 820px)', () => {
+  // Narrow screens: the panels stack, so each simply rises in as it enters.
+  // Under reduced motion they're left static (no query matches).
+  mm.add('(max-width: 820px) and (prefers-reduced-motion: no-preference)', () => {
     const panels = gsap.utils.toArray<HTMLElement>('.pf-wpanel');
     panels.forEach((p) => {
       gsap.set(p, { y: 36, opacity: 0 });
@@ -688,31 +770,25 @@ function setupProjectsStage() {
       onUpdate: (self) => setActive(Math.min(cards.length - 1, Math.floor(self.progress * cards.length))),
     });
     // Tapping an orbit node scrolls the pinned scrub so that project lands
-    // active, instead of the node being a dead decoration.
+    // active, instead of the node being a dead decoration. The handlers are
+    // scoped to this branch, so switching reduced motion on/off mid-visit
+    // never leaves both branches' handlers attached.
+    const branch = new AbortController();
     const onNode = (i: number) => {
       const y = st.start + ((i + 0.5) / cards.length) * (st.end - st.start);
       if (lenis) lenis.scrollTo(y, { duration: 0.9 });
       else window.scrollTo({ top: y, behavior: 'smooth' });
     };
-    nodes.forEach((node, i) => node.addEventListener('click', () => onNode(i)));
-    return () => st.kill();
+    nodes.forEach((node, i) => node.addEventListener('click', () => onNode(i), { signal: branch.signal }));
+    return () => { branch.abort(); st.kill(); };
   });
   // Reduced motion: the stage isn't pinned, so just swap the visible card.
   mm.add('(prefers-reduced-motion: reduce)', () => {
     setActive(0);
-    const handlers = nodes.map((node, i) => {
-      const h = () => setActive(i);
-      node.addEventListener('click', h);
-      return [node, h] as const;
-    });
-    return () => handlers.forEach(([n, h]) => n.removeEventListener('click', h));
+    const branch = new AbortController();
+    nodes.forEach((node, i) => node.addEventListener('click', () => setActive(i), { signal: branch.signal }));
+    return () => branch.abort();
   });
-}
-
-/* Recognition — all three honors sit on one page, rendered statically.
-   (No pinned scrub or reveal gating: the panels are always visible.) */
-function setupRecogStage() {
-  /* intentionally empty — layout is handled in CSS */
 }
 
 /* Scene transitions — draw a gold "scene cut" rule across the top edge of
@@ -726,10 +802,13 @@ function setupSceneTransitions() {
     '.pf-work, .pf-proj-section, .pf-principles-section, .pf-recog-section, .pf-contact'
   );
   sections.forEach((section) => {
+    // One rule per section, even across re-inits; ours to remove on destroy.
+    section.querySelectorAll(':scope > .pf-scene-cut').forEach((old) => old.remove());
     const cut = document.createElement('span');
     cut.className = 'pf-scene-cut';
     cut.setAttribute('aria-hidden', 'true');
     section.prepend(cut);
+    cleanups.push(() => cut.remove());
     ScrollTrigger.create({
       trigger: section, start: 'top 92%', once: true,
       // Sweep the rule across, then fade it fully out — leaving it on screen
@@ -765,7 +844,7 @@ function setupHeadingParallax() {
 function setupNav() {
   const nav = document.querySelector<HTMLElement>('.pf-nav');
   if (!nav) return;
-  gsap.from(nav, { y: -40, opacity: 0, duration: 1.0, delay: 0.05, ease: 'expo.out' });
+  if (!prefersReduced()) gsap.from(nav, { y: -40, opacity: 0, duration: 1.0, delay: 0.05, ease: 'expo.out' });
   ScrollTrigger.create({ start: 'top -40', end: 'max',
     onUpdate: (self) => nav.classList.toggle('scrolled', self.scroll() > 40) });
 
@@ -783,51 +862,70 @@ function setupNav() {
 }
 
 export function initPortfolioMotion() {
-  setupLenis();
-  setupCursor();
-  setupNav();
-  setupWebGL();
-  setupProgress();
-  setupReveals();
-  setupCounters();
-  setupCardTilt();
-  setupSpotlight();
-  setupMagnetic();
-  setupWordmark();
-  setupHeroParallax();
-  setupSphereStage();
-  setupHorizontalWork();
-  setupProjectsStage();
-  setupRecogStage();
-  setupSceneTransitions();
-  setupHeadingParallax();
-  setupPreloader(() => {
-    // Re-measure against the now-unlocked layout so reveals + pins fire
-    // correctly, then explicitly kick any in-view counters and force-reveal
-    // anything already scrolled past (deep-link / scroll restoration).
-    ScrollTrigger.refresh();
-    kickVisibleCounters();
-    kickPassedReveals();
-    // Arm the hero hidden *now* (it's still behind the loader/intro), then
-    // play it only when the intro curtain lifts — so the entrance doubles as
-    // the title-sequence reveal with no flash of the final hero beforehand.
-    // If the intro is absent (reduced motion / already dismissed), setupIntro
-    // fires the play callback immediately.
-    const playHero = setupHeroEntrance();
-    setupIntro(playHero);
+  // Never stack two inits (e.g. a hot reload without the effect cleanup).
+  if (ctx) destroyPortfolioMotion();
+  const owner = ++gen;
+  ac = new AbortController();
+  cleanups = [];
+  // Read the deep link before anything can scroll or rewrite the URL.
+  const target = hashTarget();
+
+  ctx = gsap.context(() => {
+    setupLenis();
+    setupCursor();
+    setupNav();
+    setupWebGL();
+    setupProgress();
+    setupReveals();
+    setupCardTilt();
+    setupSpotlight();
+    setupMagnetic();
+    setupWordmark();
+    setupHeroParallax();
+    setupSphereStage();
+    setupHorizontalWork();
+    setupProjectsStage();
+    setupSceneTransitions();
+    setupHeadingParallax();
+    setupPreloader(() => {
+      // Re-measure against the now-unlocked, font-loaded layout so reveals
+      // and pins fire correctly. A deep link lands on its section only now:
+      // pin spacers change every offset below them, so any earlier jump
+      // would miss. Then force-reveal anything already scrolled past.
+      ScrollTrigger.refresh();
+      if (target) {
+        jumpTo(target);
+        ScrollTrigger.update();
+      }
+      kickPassedReveals();
+      // Arm the hero hidden *now* (it's still behind the loader/intro), then
+      // play it only when the intro curtain lifts — so the entrance doubles
+      // as the title-sequence reveal with no flash of the final hero
+      // beforehand. When the intro is skipped, setupIntro plays it at once.
+      const playHero = setupHeroEntrance();
+      setupIntro(playHero, Boolean(target) || introSeen());
+    });
   });
 
   // Pinned/horizontal sections depend on final layout — re-measure once
-  // images and webfonts have settled.
-  window.addEventListener('load', () => ScrollTrigger.refresh());
-  document.fonts?.ready.then(() => ScrollTrigger.refresh());
+  // images and webfonts have settled (they can outlast the loader's cap).
+  window.addEventListener('load', () => ScrollTrigger.refresh(), on({ once: true }));
+  document.fonts?.ready.then(() => { if (owner === gen) ScrollTrigger.refresh(); });
 }
 
 export function destroyPortfolioMotion() {
+  gen++; // strands any async work the previous init still has in flight
+  ac.abort();
   if (lenisRaf !== null) { cancelAnimationFrame(lenisRaf); lenisRaf = null; }
   lenis?.destroy(); lenis = null;
   if (backdrop) { backdrop.destroy(); backdrop = null; }
   if (pageSphere) { pageSphere.destroy(); pageSphere = null; }
+  // Revert everything the context recorded (inline styles, pins, matchMedia
+  // branches and their cleanups), then sweep up anything created outside it.
+  ctx?.revert(); ctx = null;
   ScrollTrigger.getAll().forEach((t) => t.kill());
   gsap.globalTimeline.clear();
+  cleanups.forEach((fn) => fn());
+  cleanups = [];
+  document.body.classList.remove('pf-loading');
 }
