@@ -72,6 +72,8 @@ class SphereManager {
   private onMove: ((e: MouseEvent) => void) | null = null;
 
   mount(el: HTMLElement) {
+    // Re-mounting replaces the old canvas rather than stacking a second one.
+    if (this.renderer) this.destroy();
     this.container = el;
 
     const renderer = new WebGLRenderer({ antialias: false, alpha: true, powerPreference: 'low-power' });
@@ -236,6 +238,7 @@ class SphereManager {
     this.shells.forEach((s) => { s.geometry.dispose(); (s.material as MeshBasicMaterial).dispose(); });
     this.shells = [];
     this.renderer?.dispose();
+    this.renderer?.forceContextLoss(); // release the GL context promptly
     this.renderer?.domElement.remove();
     this.renderer = null;
     this.scene = null;

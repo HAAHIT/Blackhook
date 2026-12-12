@@ -25,10 +25,14 @@ export default [
       ...reactHooks.configs.recommended.rules,
       'react-refresh/only-export-components': ['warn', { allowConstantExport: true }],
       '@typescript-eslint/no-non-null-assertion': 'off',
+      // TypeScript already resolves every identifier; core no-undef doesn't
+      // know DOM/TS-only types (e.g. RenderingContext) and only misfires.
+      // See typescript-eslint's guidance on no-undef.
+      'no-undef': 'off',
     },
   },
   {
-    files: ['vite.config.ts'],
+    files: ['vite.config.ts', 'vitest.config.ts'],
     languageOptions: {
       globals: { ...globals.node },
     },
